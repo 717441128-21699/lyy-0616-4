@@ -18,22 +18,20 @@ export function createForwardPlugin(forwarder: Forwarder): Plugin {
         ctx.response = await forwarder.forward(ctx);
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
-        ctx.error = err;
 
-        return {
-          terminate: true,
-          reason: `Forward error: ${err.message}`,
-          response: {
-            statusCode: 502,
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              error: 'Bad Gateway',
-              message: err.message,
-            }),
+        ctx.error = err;
+        ctx.response = {
+          statusCode: 502,
+          headers: {
+            'Content-Type': 'application/json',
           },
+          body: JSON.stringify({
+            error: 'Bad Gateway',
+            message: err.message,
+          }),
         };
+
+        throw err;
       }
     },
   };

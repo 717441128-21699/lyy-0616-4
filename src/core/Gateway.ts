@@ -19,6 +19,9 @@ import {
   createRoutingPlugin,
   createForwardPlugin,
   createResponsePlugin,
+  createMetricsPlugin,
+  createAdminPlugin,
+  MetricsCollector,
 } from '../plugins';
 
 export class Gateway {
@@ -27,6 +30,7 @@ export class Gateway {
   private router: Router;
   private loadBalancer: LoadBalancer;
   private forwarder: Forwarder;
+  private metricsCollector: MetricsCollector;
   private server: Server | null = null;
   private isRunning = false;
 
@@ -36,6 +40,7 @@ export class Gateway {
     this.router = new Router(this.config.routes);
     this.loadBalancer = new LoadBalancer();
     this.forwarder = new Forwarder(this.loadBalancer);
+    this.metricsCollector = new MetricsCollector();
 
     this.initialize();
   }
@@ -63,9 +68,20 @@ export class Gateway {
 
     const corePlugins: Plugin[] = [
       createLoggerPlugin({ logHeaders: false }),
+      createMetricsPlugin(this.metricsCollector),
       createRoutingPlugin(this.router),
       createForwardPlugin(this.forwarder),
       createResponsePlugin(),
+      createAdminPlugin(
+        this.router,
+        this.loadBalancer,
+        this.pluginChain,
+        this.metricsCollector,
+        {
+          prefix: '/__gateway',
+          apiKey: this.config.adminApiKey,
+        }
+      ),
     ];
 
     for (const plugin of corePlugins) {

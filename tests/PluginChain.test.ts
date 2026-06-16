@@ -367,6 +367,51 @@ describe('PluginChain', () => {
       expect(mockCtx.response?.body).toBe(JSON.stringify({ error: 'Forbidden', detail: 'auth failed' }));
     });
 
+    it('forward phase error should trigger error plugins and allow custom response override', async () => {
+      pluginChain.registerPlugin({
+        name: 'mock-forward',
+        phase: 'forward',
+        handler: (ctx) => {
+          ctx.response = {
+            statusCode: 502,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ error: 'Bad Gateway' }),
+          };
+          throw new Error('ECONNREFUSED');
+        },
+      });
+      pluginChain.registerPlugin({
+        name: 'friendly-error',
+        phase: 'error',
+        priority: 100,
+        handler: (ctx) => {
+          if (ctx.response?.statusCode === 502) {
+            ctx.response = {
+              statusCode: 503,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                error: 'Service Unavailable',
+                message: 'Upstream service is temporarily down',
+                requestId: ctx.requestId,
+              }),
+            };
+          }
+        },
+      });
+
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+      await pluginChain.executePipeline(mockCtx);
+      consoleError.mockRestore();
+
+      expect(mockCtx.error?.message).toBe('ECONNREFUSED');
+      expect(mockCtx.response).toBeDefined();
+      expect(mockCtx.response?.statusCode).toBe(503);
+      const body = JSON.parse(mockCtx.response?.body as string);
+      expect(body.error).toBe('Service Unavailable');
+      expect(body.requestId).toBe(mockCtx.requestId);
+      expect(mockCtx.terminated).toBe(true);
+    });
+
     it('should suppress errors thrown inside error plugins', async () => {
       pluginChain.registerPlugin({
         name: 'failing-plugin',
@@ -433,6 +478,61 @@ describe('PluginChain', () => {
       pluginChain.unregisterPlugin('multi-phase');
       expect(pluginChain.getPluginsByPhase('request')).toHaveLength(0);
       expect(pluginChain.getPluginsByPhase('response')).toHaveLength(0);
+    });
+  });
+
+  describe('plugin enable/disable at runtime', () => {
+    it('should skip disabled plugins during execution', async () => {
+      const plugin1Handler = jest.fn();
+      const plugin2Handler = jest.fn();
+
+      pluginChain.registerPlugin({
+        name: 'plugin-1',
+        phase: 'request',
+        priority: 10,
+        enabled: false,
+        handler: plugin1Handler,
+      });
+      pluginChain.registerPlugin({
+        name: 'plugin-2',
+        phase: 'request',
+        priority: 5,
+        handler: plugin2Handler,
+      });
+
+      await pluginChain.executePhase('request', mockCtx);
+
+      expect(plugin1Handler).not.toHaveBeenCalled();
+      expect(plugin2Handler).toHaveBeenCalled();
+    });
+
+    it('should be able to toggle plugin enabled state via setPluginEnabled', async () => {
+      const handler = jest.fn();
+      const plugin: Plugin = {
+        name: 'toggle-me',
+        phase: 'request',
+        handler,
+      };
+      pluginChain.registerPlugin(plugin);
+
+      await pluginChain.executePhase('request', { ...mockCtx });
+      expect(handler).toHaveBeenCalledTimes(1);
+
+      const ok = pluginChain.setPluginEnabled('toggle-me', false);
+      expect(ok).toBe(true);
+
+      await pluginChain.executePhase('request', { ...mockCtx });
+      expect(handler).toHaveBeenCalledTimes(1);
+
+      pluginChain.setPluginEnabled('toggle-me', true);
+
+      await pluginChain.executePhase('request', { ...mockCtx });
+      expect(handler).toHaveBeenCalledTimes(2);
+    });
+
+    it('setPluginEnabled returns false for unknown plugin', () => {
+      const ok = pluginChain.setPluginEnabled('no-such-plugin', false);
+      expect(ok).toBe(false);
     });
   });
 });

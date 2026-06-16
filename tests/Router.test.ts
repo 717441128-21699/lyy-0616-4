@@ -304,4 +304,113 @@ describe('Router', () => {
       expect(match?.route.id).toBe('2');
     });
   });
+
+  describe('extreme priority stability', () => {
+    it('static path should always win even with extreme priority difference', () => {
+      const staticRoute: RouteConfig = {
+        id: 'static',
+        path: '/api/users/me',
+        methods: ['GET'],
+        priority: 1,
+        upstreamId: 'service-1',
+      };
+      const paramRoute: RouteConfig = {
+        id: 'param',
+        path: '/api/users/:id',
+        methods: ['GET'],
+        priority: 999999,
+        upstreamId: 'service-2',
+      };
+      router.addRoute(paramRoute);
+      router.addRoute(staticRoute);
+
+      const match = router.match('/api/users/me', 'GET');
+      expect(match?.route.id).toBe('static');
+      expect(match?.pathSpecificity).toBeGreaterThan(100);
+    });
+
+    it('same specificity paths should respect priority even with large values', () => {
+      const lowRoute: RouteConfig = {
+        id: 'low',
+        path: '/api/:section/:id',
+        methods: ['GET'],
+        priority: 1,
+        upstreamId: 'service-1',
+      };
+      const highRoute: RouteConfig = {
+        id: 'high',
+        path: '/api/:category/:item',
+        methods: ['GET'],
+        priority: 999999,
+        upstreamId: 'service-2',
+      };
+      router.addRoute(lowRoute);
+      router.addRoute(highRoute);
+
+      const match = router.match('/api/users/123', 'GET');
+      expect(match?.route.id).toBe('high');
+    });
+  });
+
+  describe('route enable/disable', () => {
+    it('should not match disabled routes', () => {
+      const route1: RouteConfig = {
+        id: 'active',
+        path: '/api/users',
+        methods: ['GET'],
+        priority: 10,
+        upstreamId: 'service-1',
+      };
+      const route2: RouteConfig = {
+        id: 'disabled',
+        path: '/api/users',
+        methods: ['GET'],
+        priority: 100,
+        upstreamId: 'service-2',
+        enabled: false,
+      };
+      router.addRoute(route1);
+      router.addRoute(route2);
+
+      const match = router.match('/api/users', 'GET');
+      expect(match?.route.id).toBe('active');
+    });
+
+    it('should return null when all matching routes are disabled', () => {
+      const route: RouteConfig = {
+        id: 'only',
+        path: '/api/disabled',
+        methods: ['GET'],
+        upstreamId: 'service-1',
+        enabled: false,
+      };
+      router.addRoute(route);
+
+      const match = router.match('/api/disabled', 'GET');
+      expect(match).toBeNull();
+    });
+
+    it('should re-match after toggling route enabled state', () => {
+      const staticRoute: RouteConfig = {
+        id: 'static',
+        path: '/api/users/me',
+        methods: ['GET'],
+        upstreamId: 'service-1',
+      };
+      const paramRoute: RouteConfig = {
+        id: 'param',
+        path: '/api/users/:id',
+        methods: ['GET'],
+        upstreamId: 'service-2',
+      };
+      router.addRoute(staticRoute);
+      router.addRoute(paramRoute);
+
+      expect(router.match('/api/users/me', 'GET')?.route.id).toBe('static');
+
+      const updated = { ...staticRoute, enabled: false };
+      router.updateRoute(updated);
+      expect(router.match('/api/users/me', 'GET')?.route.id).toBe('param');
+    });
+  });
 });

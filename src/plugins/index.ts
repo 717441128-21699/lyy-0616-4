@@ -5,3 +5,5 @@ export * from './cors';
 export * from './routing';
 export * from './forward';
 export * from './response';
+export * from './metrics';
+export * from './admin';

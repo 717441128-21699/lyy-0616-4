@@ -88,9 +88,7 @@ export class Router {
       if (!existing) {
         node.routes.set(method, route);
       } else {
-        const existingSpec = this.calculateSpecificity(existing, {});
-        const newSpec = this.calculateSpecificity(route, {});
-        if (newSpec > existingSpec) {
+        if ((route.priority || 0) > (existing.priority || 0)) {
           node.routes.set(method, route);
         }
       }
@@ -118,6 +116,14 @@ export class Router {
     this.addRoute(route);
   }
 
+  getAllRoutes(): RouteConfig[] {
+    return Array.from(this.routes.values());
+  }
+
+  getRouteById(routeId: string): RouteConfig | undefined {
+    return this.routes.get(routeId);
+  }
+
   match(
     path: string,
     method: HttpMethod
@@ -133,13 +139,20 @@ export class Router {
 
     this.searchTrie(this.root, pathSegments, 0, method, {}, matches);
 
-    if (matches.length === 0) {
+    const enabledMatches = matches.filter((m) => m.route.enabled !== false);
+
+    if (enabledMatches.length === 0) {
       return null;
     }
 
-    matches.sort((a, b) => b.specificity - a.specificity);
+    enabledMatches.sort((a, b) => {
+      if (a.pathSpecificity !== b.pathSpecificity) {
+        return b.pathSpecificity - a.pathSpecificity;
+      }
+      return (b.route.priority || 0) - (a.route.priority || 0);
+    });
 
-    const result = matches[0];
+    const result = enabledMatches[0];
     this.matchCache.set(cacheKey, result);
     return result;
   }
@@ -155,19 +168,25 @@ export class Router {
     if (index === segments.length) {
       const route = this.getRouteForMethod(node, method);
       if (route) {
-        const specificity = this.calculateSpecificity(route, params);
-        matches.push({ route, params: { ...params }, specificity });
+        const pathSpec = this.calculatePathSpecificity(route.path);
+        matches.push({
+          route,
+          params: { ...params },
+          pathSpecificity: pathSpec,
+          specificity: pathSpec * 100000 + (route.priority || 0),
+        });
       }
 
       if (node.catchAllChild) {
         const catchAllRoute = this.getRouteForMethod(node.catchAllChild, method);
         if (catchAllRoute) {
           const catchAllParams = { ...params, ['**']: '' };
-          const specificity = this.calculateSpecificity(catchAllRoute, catchAllParams) - 1;
+          const pathSpec = this.calculatePathSpecificity(catchAllRoute.path) - 1;
           matches.push({
             route: catchAllRoute,
             params: catchAllParams,
-            specificity,
+            pathSpecificity: pathSpec,
+            specificity: pathSpec * 100000 + (catchAllRoute.priority || 0),
           });
         }
       }
@@ -181,11 +200,12 @@ export class Router {
       const catchAllRoute = this.getRouteForMethod(node.catchAllChild, method);
       if (catchAllRoute) {
         const catchAllParams = { ...params, ['**']: remainingPath };
-        const specificity = this.calculateSpecificity(catchAllRoute, catchAllParams);
+        const pathSpec = this.calculatePathSpecificity(catchAllRoute.path);
         matches.push({
           route: catchAllRoute,
           params: catchAllParams,
-          specificity,
+          pathSpecificity: pathSpec,
+          specificity: pathSpec * 100000 + (catchAllRoute.priority || 0),
         });
       }
     }
@@ -209,11 +229,8 @@ export class Router {
     return node.routes.get(method) || node.routes.get('*');
   }
 
-  private calculateSpecificity(
-    route: RouteConfig,
-    params: Record<string, string>
-  ): number {
-    const segments = this.splitPath(route.path);
+  private calculatePathSpecificity(path: string): number {
+    const segments = this.splitPath(path);
     let pathSpecificity = 0;
 
     for (const segment of segments) {
@@ -230,19 +247,11 @@ export class Router {
 
     pathSpecificity += segments.length * 10;
 
-    return pathSpecificity * 100000 + (route.priority || 0);
+    return pathSpecificity;
   }
 
   private splitPath(path: string): string[] {
     return path.split('/').filter((s) => s.length > 0);
-  }
-
-  getAllRoutes(): RouteConfig[] {
-    return Array.from(this.routes.values());
-  }
-
-  getRouteById(id: string): RouteConfig | undefined {
-    return this.routes.get(id);
   }
 
   clear(): void {

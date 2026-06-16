@@ -90,20 +90,20 @@ export class LoadBalancer {
     return protocol === 'https' ? this.httpsAgent : this.httpAgent;
   }
 
-  incrementConnections(server: UpstreamServer): void {
-    server.currentConnections = (server.currentConnections || 0) + 1;
-  }
-
-  decrementConnections(server: UpstreamServer): void {
-    server.currentConnections = Math.max(0, (server.currentConnections || 0) - 1);
+  getAllUpstreams(): UpstreamConfig[] {
+    return Array.from(this.upstreams.values());
   }
 
   getUpstream(upstreamId: string): UpstreamConfig | undefined {
     return this.upstreams.get(upstreamId);
   }
 
-  getAllUpstreams(): UpstreamConfig[] {
-    return Array.from(this.upstreams.values());
+  incrementConnections(server: UpstreamServer): void {
+    server.currentConnections = (server.currentConnections || 0) + 1;
+  }
+
+  decrementConnections(server: UpstreamServer): void {
+    server.currentConnections = Math.max(0, (server.currentConnections || 0) - 1);
   }
 
   private roundRobin(servers: UpstreamServer[], ctx?: RequestContext): UpstreamServer | null {

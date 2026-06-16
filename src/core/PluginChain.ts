@@ -66,6 +66,10 @@ export class PluginChain {
         break;
       }
 
+      if (plugin.enabled === false) {
+        continue;
+      }
+
       ctx.attributes['currentPhase'] = phase;
 
       try {
@@ -129,6 +133,10 @@ export class PluginChain {
     const errorPlugins = this.getPluginsByPhase('error');
 
     for (const plugin of errorPlugins) {
+      if (plugin.enabled === false) {
+        continue;
+      }
+
       try {
         const result = await this.safeExecute(plugin, ctx);
 
@@ -213,5 +221,21 @@ export class PluginChain {
       phase,
       plugins: this.getPluginsByPhase(phase).map((p) => p.name),
     }));
+  }
+
+  findPlugin(name: string): Plugin | undefined {
+    for (const phase of this.getAllPhases()) {
+      const plugins = this.getPluginsByPhase(phase);
+      const found = plugins.find((p) => p.name === name);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  setPluginEnabled(name: string, enabled: boolean): boolean {
+    const plugin = this.findPlugin(name);
+    if (!plugin) return false;
+    plugin.enabled = enabled;
+    return true;
   }
 }

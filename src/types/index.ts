@@ -126,6 +126,7 @@ export interface GatewayConfig {
   plugins: Plugin[];
   routes: RouteConfig[];
   upstreams: UpstreamConfig[];
+  adminApiKey?: string;
   global?: {
     requestTimeout?: number;
     maxBodySize?: number;
@@ -137,6 +138,7 @@ export interface RouteMatchResult {
   route: RouteConfig;
   params: Record<string, string>;
   specificity: number;
+  pathSpecificity: number;
 }
 
 export type LoadBalancerStrategy = (
