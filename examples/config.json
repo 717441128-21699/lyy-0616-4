@@ -1,0 +1,74 @@
+{
+  "port": 3000,
+  "host": "0.0.0.0",
+  "global": {
+    "requestTimeout": 30000,
+    "maxBodySize": 1048576
+  },
+  "upstreams": [
+    {
+      "id": "user-service",
+      "name": "User Service",
+      "loadBalanceStrategy": "roundRobin",
+      "servers": [
+        { "host": "localhost", "port": 8081, "protocol": "http", "weight": 3 },
+        { "host": "localhost", "port": 8082, "protocol": "http", "weight": 2 }
+      ],
+      "healthCheck": {
+        "enabled": true,
+        "path": "/health",
+        "interval": 5000,
+        "timeout": 3000,
+        "healthyThreshold": 3,
+        "unhealthyThreshold": 3
+      },
+      "connectionPool": {
+        "maxSockets": 100,
+        "maxFreeSockets": 10,
+        "keepAlive": true,
+        "keepAliveMsecs": 30000
+      }
+    },
+    {
+      "id": "order-service",
+      "name": "Order Service",
+      "loadBalanceStrategy": "leastConnections",
+      "servers": [
+        { "host": "localhost", "port": 8083, "protocol": "http" }
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "id": "user-detail",
+      "path": "/api/v1/users/:id",
+      "methods": ["GET", "PUT", "DELETE"],
+      "priority": 100,
+      "upstreamId": "user-service",
+      "timeout": 10000,
+      "retryCount": 2
+    },
+    {
+      "id": "user-list",
+      "path": "/api/v1/users",
+      "methods": ["GET", "POST"],
+      "priority": 50,
+      "upstreamId": "user-service"
+    },
+    {
+      "id": "order-api",
+      "path": "/api/v1/orders/*",
+      "methods": ["*"],
+      "priority": 10,
+      "upstreamId": "order-service",
+      "stripPrefix": "/api/v1/orders"
+    },
+    {
+      "id": "static-files",
+      "path": "/static/**",
+      "methods": ["GET"],
+      "priority": 0,
+      "upstreamId": "order-service"
+    }
+  ]
+}
