@@ -85,8 +85,14 @@ export class Router {
   private addRouteToNode(node: TrieNode, route: RouteConfig): void {
     for (const method of route.methods) {
       const existing = node.routes.get(method);
-      if (!existing || (route.priority || 0) > (existing.priority || 0)) {
+      if (!existing) {
         node.routes.set(method, route);
+      } else {
+        const existingSpec = this.calculateSpecificity(existing, {});
+        const newSpec = this.calculateSpecificity(route, {});
+        if (newSpec > existingSpec) {
+          node.routes.set(method, route);
+        }
       }
     }
   }
@@ -208,23 +214,23 @@ export class Router {
     params: Record<string, string>
   ): number {
     const segments = this.splitPath(route.path);
-    let specificity = (route.priority || 0) * 1000;
+    let pathSpecificity = 0;
 
     for (const segment of segments) {
       if (segment.startsWith('**')) {
-        specificity += 1;
+        pathSpecificity += 1;
       } else if (segment.startsWith('*')) {
-        specificity += 10;
+        pathSpecificity += 10;
       } else if (segment.startsWith(':')) {
-        specificity += 100;
+        pathSpecificity += 100;
       } else {
-        specificity += 1000;
+        pathSpecificity += 1000;
       }
     }
 
-    specificity += segments.length * 10;
+    pathSpecificity += segments.length * 10;
 
-    return specificity;
+    return pathSpecificity * 100000 + (route.priority || 0);
   }
 
   private splitPath(path: string): string[] {

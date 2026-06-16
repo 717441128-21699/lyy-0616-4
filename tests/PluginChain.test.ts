@@ -63,6 +63,50 @@ describe('PluginChain', () => {
     });
   });
 
+  describe('phase awareness', () => {
+    it('should set currentPhase on context for each plugin', async () => {
+      const observedPhases: string[] = [];
+
+      pluginChain.registerPlugin({
+        name: 'observer',
+        phase: ['request', 'auth', 'response'],
+        handler: (ctx) => {
+          observedPhases.push(ctx.attributes['currentPhase'] as string);
+        },
+      });
+
+      await pluginChain.executePipeline(mockCtx);
+
+      expect(observedPhases).toEqual(['request', 'auth', 'response']);
+    });
+
+    it('should set currentPhase to error when error plugins run', async () => {
+      let observedErrorPhase: string | undefined;
+
+      pluginChain.registerPlugin({
+        name: 'fail',
+        phase: 'request',
+        handler: () => {
+          throw new Error('boom');
+        },
+      });
+
+      pluginChain.registerPlugin({
+        name: 'error-observer',
+        phase: 'error',
+        handler: (ctx) => {
+          observedErrorPhase = ctx.attributes['currentPhase'] as string;
+        },
+      });
+
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+      await pluginChain.executePipeline(mockCtx);
+      consoleError.mockRestore();
+
+      expect(observedErrorPhase).toBe('error');
+    });
+  });
+
   describe('executePhase', () => {
     it('should execute plugins in order', async () => {
       const executionOrder: string[] = [];
@@ -119,29 +163,30 @@ describe('PluginChain', () => {
       expect(plugin2.handler).not.toHaveBeenCalled();
     });
 
-    it('should isolate plugin errors and continue execution', async () => {
-      const errorPlugin: Plugin = {
-        name: 'error-plugin',
-        phase: 'request',
-        handler: () => {
-          throw new Error('Plugin error');
-        },
-      };
+    it('should isolate plugin errors and run error phase', async () => {
       const normalPlugin: Plugin = {
         name: 'normal-plugin',
         phase: 'request',
+        priority: 50,
         handler: jest.fn(),
       };
 
-      pluginChain.registerPlugin(errorPlugin);
+      pluginChain.registerPlugin({
+        name: 'error-plugin',
+        phase: 'request',
+        priority: 100,
+        handler: () => {
+          throw new Error('Plugin error');
+        },
+      });
       pluginChain.registerPlugin(normalPlugin);
 
       const consoleError = jest.spyOn(console, 'error').mockImplementation();
 
       const result = await pluginChain.executePhase('request', mockCtx);
 
-      expect(result.terminated).toBe(false);
-      expect(normalPlugin.handler).toHaveBeenCalled();
+      expect(result.terminated).toBe(true);
+      expect(result.error).toBeDefined();
       expect(consoleError).toHaveBeenCalledWith(
         expect.stringContaining('Plugin error-plugin in phase request threw an error'),
         expect.any(Error)
@@ -200,7 +245,7 @@ describe('PluginChain', () => {
   });
 
   describe('executePipeline', () => {
-    it('should execute phases in correct order', async () => {
+    it('should execute pipeline phases in correct order (without error)', async () => {
       const phaseOrder: string[] = [];
 
       const phases = ['request', 'auth', 'preRouting', 'routing', 'postRouting', 'preForward', 'forward', 'postForward', 'response'] as const;
@@ -218,6 +263,54 @@ describe('PluginChain', () => {
       await pluginChain.executePipeline(mockCtx);
 
       expect(phaseOrder).toEqual([...phases]);
+    });
+
+    it('should NOT run error phase during normal successful request', async () => {
+      let errorPluginCalled = false;
+
+      pluginChain.registerPlugin({
+        name: 'normal-plugin',
+        phase: 'request',
+        handler: () => {},
+      });
+      pluginChain.registerPlugin({
+        name: 'error-plugin',
+        phase: 'error',
+        handler: () => {
+          errorPluginCalled = true;
+        },
+      });
+
+      await pluginChain.executePipeline(mockCtx);
+
+      expect(errorPluginCalled).toBe(false);
+    });
+
+    it('should run error phase when a plugin throws', async () => {
+      let errorPluginCalled = false;
+
+      pluginChain.registerPlugin({
+        name: 'failing-plugin',
+        phase: 'request',
+        handler: () => {
+          throw new Error('fail');
+        },
+      });
+      pluginChain.registerPlugin({
+        name: 'error-handler',
+        phase: 'error',
+        handler: () => {
+          errorPluginCalled = true;
+        },
+      });
+
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+      await pluginChain.executePipeline(mockCtx);
+      consoleError.mockRestore();
+
+      expect(errorPluginCalled).toBe(true);
+      expect(mockCtx.error).toBeDefined();
+      expect(mockCtx.error?.message).toBe('fail');
     });
 
     it('should stop pipeline when terminated in an earlier phase', async () => {
@@ -241,6 +334,87 @@ describe('PluginChain', () => {
 
       expect(laterPlugin).not.toHaveBeenCalled();
       expect(mockCtx.terminated).toBe(true);
+    });
+  });
+
+  describe('error phase isolation', () => {
+    it('should use error plugin custom response when set', async () => {
+      pluginChain.registerPlugin({
+        name: 'failing-plugin',
+        phase: 'request',
+        handler: () => {
+          throw new Error('auth failed');
+        },
+      });
+      pluginChain.registerPlugin({
+        name: 'custom-error-handler',
+        phase: 'error',
+        handler: () => ({
+          response: {
+            statusCode: 403,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ error: 'Forbidden', detail: 'auth failed' }),
+          },
+        }),
+      });
+
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+      await pluginChain.executePipeline(mockCtx);
+      consoleError.mockRestore();
+
+      expect(mockCtx.response).toBeDefined();
+      expect(mockCtx.response?.statusCode).toBe(403);
+      expect(mockCtx.response?.body).toBe(JSON.stringify({ error: 'Forbidden', detail: 'auth failed' }));
+    });
+
+    it('should suppress errors thrown inside error plugins', async () => {
+      pluginChain.registerPlugin({
+        name: 'failing-plugin',
+        phase: 'request',
+        handler: () => {
+          throw new Error('original');
+        },
+      });
+      pluginChain.registerPlugin({
+        name: 'broken-error-handler',
+        phase: 'error',
+        handler: () => {
+          throw new Error('error handler itself broke');
+        },
+      });
+
+      const consoleError = jest.spyOn(console, 'error').mockImplementation();
+      await pluginChain.executePipeline(mockCtx);
+      consoleError.mockRestore();
+
+      expect(mockCtx.error?.message).toBe('original');
+      expect(mockCtx.terminated).toBe(true);
+    });
+
+    it('should not run error phase when plugin terminates normally', async () => {
+      let errorPluginCalled = false;
+
+      pluginChain.registerPlugin({
+        name: 'auth-plugin',
+        phase: 'auth',
+        handler: () => ({
+          terminate: true,
+          reason: 'Unauthorized',
+          response: { statusCode: 401, headers: {}, body: 'Unauthorized' },
+        }),
+      });
+      pluginChain.registerPlugin({
+        name: 'error-plugin',
+        phase: 'error',
+        handler: () => {
+          errorPluginCalled = true;
+        },
+      });
+
+      await pluginChain.executePipeline(mockCtx);
+
+      expect(errorPluginCalled).toBe(false);
+      expect(mockCtx.response?.statusCode).toBe(401);
     });
   });
 

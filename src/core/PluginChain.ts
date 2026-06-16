@@ -2,7 +2,7 @@ import { Plugin, PluginPhase, RequestContext, PluginResult } from '../types';
 
 export class PluginChain {
   private plugins: Map<PluginPhase, Plugin[]> = new Map();
-  private phaseOrder: PluginPhase[] = [
+  private pipelinePhases: PluginPhase[] = [
     'request',
     'auth',
     'preRouting',
@@ -12,7 +12,6 @@ export class PluginChain {
     'forward',
     'postForward',
     'response',
-    'error',
   ];
 
   constructor(plugins: Plugin[] = []) {
@@ -53,7 +52,7 @@ export class PluginChain {
   }
 
   getAllPhases(): PluginPhase[] {
-    return this.phaseOrder;
+    return [...this.pipelinePhases, 'error'];
   }
 
   async executePhase(
@@ -66,6 +65,8 @@ export class PluginChain {
       if (ctx.terminated) {
         break;
       }
+
+      ctx.attributes['currentPhase'] = phase;
 
       try {
         const result = await this.safeExecute(plugin, ctx);
@@ -105,26 +106,59 @@ export class PluginChain {
           err
         );
 
+        ctx.error = err;
+        ctx.terminated = true;
+
         if (phase === 'error') {
           continue;
         }
 
-        const errorPhaseResult = await this.executePhase('error', {
-          ...ctx,
-          error: err,
-        });
+        await this.runErrorPhase(ctx, err);
 
-        if (errorPhaseResult.terminated || ctx.terminated) {
-          return { terminated: true, error: err };
-        }
+        return { terminated: true, error: err };
       }
     }
 
     return { terminated: ctx.terminated };
   }
 
+  private async runErrorPhase(ctx: RequestContext, err: Error): Promise<void> {
+    ctx.attributes['currentPhase'] = 'error';
+    ctx.error = err;
+
+    const errorPlugins = this.getPluginsByPhase('error');
+
+    for (const plugin of errorPlugins) {
+      try {
+        const result = await this.safeExecute(plugin, ctx);
+
+        if (result && result.response) {
+          if (!ctx.response) {
+            ctx.response = {
+              statusCode: 500,
+              headers: {},
+            };
+          }
+          Object.assign(ctx.response, result.response);
+        }
+
+        if (result && result.terminate) {
+          ctx.terminated = true;
+          ctx.terminateReason = result.reason || `Error handler ${plugin.name} terminated`;
+          break;
+        }
+      } catch (nestedError) {
+        const nestedErr = nestedError instanceof Error ? nestedError : new Error(String(nestedError));
+        console.error(
+          `[PluginChain] Error plugin ${plugin.name} itself threw (suppressed):`,
+          nestedErr
+        );
+      }
+    }
+  }
+
   async executePipeline(ctx: RequestContext): Promise<RequestContext> {
-    for (const phase of this.phaseOrder) {
+    for (const phase of this.pipelinePhases) {
       if (ctx.terminated) {
         break;
       }
@@ -175,7 +209,7 @@ export class PluginChain {
   }
 
   listPlugins(): { phase: PluginPhase; plugins: string[] }[] {
-    return this.phaseOrder.map((phase) => ({
+    return this.getAllPhases().map((phase) => ({
       phase,
       plugins: this.getPluginsByPhase(phase).map((p) => p.name),
     }));

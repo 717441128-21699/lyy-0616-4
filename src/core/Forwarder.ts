@@ -1,4 +1,4 @@
-import { RequestContext, GatewayResponse, UpstreamServer } from '../types';
+import { RequestContext, GatewayResponse, UpstreamServer, RouteConfig } from '../types';
 import { LoadBalancer } from './LoadBalancer';
 import * as http from 'http';
 import * as https from 'https';
@@ -56,6 +56,49 @@ export class Forwarder {
     } finally {
       this.loadBalancer.decrementConnections(upstreamServer);
     }
+  }
+
+  buildUpstreamUrl(
+    ctx: RequestContext,
+    server: UpstreamServer,
+    route: RouteConfig
+  ): URL {
+    const protocol = server.protocol || 'http';
+    let path = ctx.path;
+
+    if (route.stripPrefix && path.startsWith(route.stripPrefix)) {
+      path = path.slice(route.stripPrefix.length) || '/';
+    }
+
+    const rewriteRules = this.requestRewrites.get(route.id) || [];
+    for (const rule of rewriteRules) {
+      if (rule.type === 'stripPrefix' && rule.value && typeof rule.value === 'string' && path.startsWith(rule.value)) {
+        path = path.slice(rule.value.length) || '/';
+      }
+    }
+
+    if (route.rewritePath) {
+      path = this.interpolatePath(route.rewritePath, ctx.params);
+    }
+
+    for (const rule of rewriteRules) {
+      if (rule.type === 'rewritePath' && rule.pattern && rule.replacement !== undefined) {
+        path = path.replace(new RegExp(rule.pattern), rule.replacement);
+      }
+    }
+
+    const queryString = Object.keys(ctx.query)
+      .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(ctx.query[key])}`)
+      .join('&');
+
+    const fullPath = queryString ? `${path}?${queryString}` : path;
+    return new URL(fullPath, `${protocol}://${server.host}:${server.port}`);
+  }
+
+  private interpolatePath(path: string, params: Record<string, string>): string {
+    return path.replace(/:(\w+)/g, (_, key) => {
+      return params[key] || `:${key}`;
+    });
   }
 
   private async forwardWithRetry(
@@ -140,36 +183,6 @@ export class Forwarder {
       }
 
       req.end();
-    });
-  }
-
-  private buildUpstreamUrl(
-    ctx: RequestContext,
-    server: UpstreamServer,
-    route: { stripPrefix?: string; rewritePath?: string }
-  ): URL {
-    const protocol = server.protocol || 'http';
-    let path = ctx.path;
-
-    if (route.stripPrefix && path.startsWith(route.stripPrefix)) {
-      path = path.slice(route.stripPrefix.length) || '/';
-    }
-
-    if (route.rewritePath) {
-      path = this.interpolatePath(route.rewritePath, ctx.params);
-    }
-
-    const queryString = Object.keys(ctx.query)
-      .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(ctx.query[key])}`)
-      .join('&');
-
-    const fullPath = queryString ? `${path}?${queryString}` : path;
-    return new URL(fullPath, `${protocol}://${server.host}:${server.port}`);
-  }
-
-  private interpolatePath(path: string, params: Record<string, string>): string {
-    return path.replace(/:(\w+)/g, (_, key) => {
-      return params[key] || `:${key}`;
     });
   }
 

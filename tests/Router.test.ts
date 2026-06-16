@@ -221,26 +221,48 @@ describe('Router', () => {
       expect(match?.route.id).toBe('long');
     });
 
-    it('should respect explicit priority', () => {
-      const lowPriorityRoute: RouteConfig = {
-        id: 'low',
+    it('should prefer path specificity over explicit priority', () => {
+      const staticLowPriority: RouteConfig = {
+        id: 'static-low',
         path: '/api/users/me',
         methods: ['GET'],
         priority: 1,
         upstreamId: 'service-1',
       };
-      const highPriorityRoute: RouteConfig = {
-        id: 'high',
+      const paramHighPriority: RouteConfig = {
+        id: 'param-high',
         path: '/api/users/:id',
         methods: ['GET'],
         priority: 100,
         upstreamId: 'service-2',
       };
-      router.addRoute(lowPriorityRoute);
-      router.addRoute(highPriorityRoute);
+      router.addRoute(staticLowPriority);
+      router.addRoute(paramHighPriority);
 
       const match = router.match('/api/users/me', 'GET');
-      expect(match?.route.id).toBe('high');
+      expect(match?.route.id).toBe('static-low');
+    });
+
+    it('should use priority as tiebreaker within same path specificity', () => {
+      const lowPriorityParam: RouteConfig = {
+        id: 'param-low',
+        path: '/api/:resource/:id',
+        methods: ['GET'],
+        priority: 1,
+        upstreamId: 'service-1',
+      };
+      const highPriorityParam: RouteConfig = {
+        id: 'param-high',
+        path: '/api/:resource/:id',
+        methods: ['GET'],
+        priority: 100,
+        upstreamId: 'service-2',
+      };
+      router.addRoute(lowPriorityParam);
+      router.addRoute(highPriorityParam);
+
+      const match = router.match('/api/users/123', 'GET');
+      expect(match?.route.id).toBe('param-high');
     });
   });
 
